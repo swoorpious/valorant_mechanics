@@ -138,7 +138,7 @@ public:
     virtual void fireStart() override;
     virtual void fireEnd() override;
 
-    /*
+    /**
      * if the weapon has both canAltFire and canADS, the function will cause the weapon to switch to alt fire mode.
      * if the weapons only has canAltFire, the function will just alt fire. 
      */
@@ -166,7 +166,7 @@ protected:
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaTime) override;
 
-    /*
+    /**
      * can call multiple times in one fire shot
      * for example a shot gun
      * 
@@ -179,6 +179,7 @@ protected:
     virtual void _perGunShootBullet();
     
     bool _canFire() const;
+    bool _isWeaponOnCooldown() const;
 
     // override points for derived weapons - base class gives the common behavior,
     // subclasses only need to override the ones they actually want to change.
@@ -223,7 +224,6 @@ protected:
     EWeaponState _weaponState = EWeaponState::None;
     
     bool _isADS = false;
-    bool _isOnCooldown = false;
     bool _isFireHeld = false;
     bool _isEquipActive_ = false;
     
@@ -239,6 +239,7 @@ private:
     FTimerHandle _timerHandle_handleRefire_;
     FTimerHandle _timerHandle_handleEquip_;
     FTimerHandle _timerHandle_handleReload_;
+    FTimerHandle _timerHandle_handleCooldownAfterFire_;
     
     UFUNCTION(CallInEditor, Category = "Weapon|Body")
     void _setupAttachments_() const;

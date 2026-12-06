@@ -145,7 +145,18 @@ void ACommonWeapon::fireEnd()
 {
     LOGObjName(this, LogActor, Display, "weapon fire stop");
     _isFireHeld = false;
+
+    float timeForNextShot = GetWorldTimerManager().GetTimerRemaining(_timerHandle_handleRefire_);
     GetWorldTimerManager().ClearTimer(_timerHandle_handleRefire_);
+    if (timeForNextShot > 0.f)
+        GetWorldTimerManager().SetTimer(
+            _timerHandle_handleCooldownAfterFire_,
+            FTimerDelegate(),
+            timeForNextShot,
+            false,
+            timeForNextShot
+        );
+
     _updateState(EWeaponState::Idle);
 }
 
@@ -160,12 +171,10 @@ void ACommonWeapon::tryWeaponReload()
         _weaponState == EWeaponState::Equip_Fast ||
         _weaponState == EWeaponState::Reloading ||
         _weaponState == EWeaponState::Blocked
-        ) return;
+    )
+        return;
 
-    if (_currMagCount_ > 0)
-        --_currMagCount_;
 
-    _currMagAmmoCount_ = _weaponConfig->magSize;
     _updateState(EWeaponState::Reloading);
     GetWorldTimerManager().SetTimer(
         _timerHandle_handleReload_,
@@ -174,7 +183,8 @@ void ACommonWeapon::tryWeaponReload()
         _weaponConfig ? _weaponConfig->reloadTime : 1.f,
         false
     );
-    LOGObjName(this, LogActor, Display, "reloading weapon; remaining mags: %d, current ammo: %d", _currMagCount_, _currMagAmmoCount_);
+    LOGObjName(this, LogActor, Display, "reloading weapon; remaining mags: %d, current ammo: %d", _currMagCount_,
+               _currMagAmmoCount_);
 }
 
 bool ACommonWeapon::tryWeaponPickUp(AVal_Character* ownerCharacter)
@@ -291,13 +301,13 @@ void ACommonWeapon::Tick(float DeltaTime)
                 *StaticClass()->GetName()
             ));
         GEngine->AddOnScreenDebugMessage(
-           -1,
-           0.f,
-           FColor::White,
-           FString::Printf(
-               TEXT("weapon state: %s"),
-               *StaticEnum<EWeaponState>()->GetDisplayNameTextByValue(static_cast<int8>(_weaponState)).ToString()
-           ));
+            -1,
+            0.f,
+            FColor::White,
+            FString::Printf(
+                TEXT("weapon state: %s"),
+                *StaticEnum<EWeaponState>()->GetDisplayNameTextByValue(static_cast<int8>(_weaponState)).ToString()
+            ));
         GEngine->AddOnScreenDebugMessage(
             -1,
             0.f,
@@ -314,7 +324,7 @@ void ACommonWeapon::_onWeaponEquipped()
 {
     _updateState(EWeaponState::Idle);
     if (_isFireHeld) fireStart();
-    
+
     receiveOnWeaponEquipped();
     // whatever to do further    
 }
@@ -323,6 +333,12 @@ void ACommonWeapon::_onWeaponReloaded()
 {
     _updateState(EWeaponState::Idle);
     LOGObjName(this, LogActor, Display, "weapon reloaded");
+
+    if (_currMagCount_ > 0)
+        --_currMagCount_;
+
+    _currMagAmmoCount_ = _weaponConfig->magSize;
+
     if (_isFireHeld)
     {
         fireStart();
@@ -387,16 +403,16 @@ FVector ACommonWeapon::_viewModelWPO(const FVector worldPos, const FVector offse
 {
     FMinimalViewInfo view;
     AVal_PlayerController* pc;
-    
+
     if (_ownerCharacter_ && _ownerCharacter_->IsLocallyControlled())
     {
         pc = Cast<AVal_PlayerController>(_ownerCharacter_->GetController());
         view = pc->PlayerCameraManager->GetCameraCacheView();
     }
-    else 
+    else
         return FVector::ZeroVector;
-    
-    /*
+
+    /**
      * following calculations are derived from the FOV/CLIP fix material function at:
      * /Game/Content/Common/MF_FOV_and_clip_fix
      *
@@ -404,27 +420,27 @@ FVector ACommonWeapon::_viewModelWPO(const FVector worldPos, const FVector offse
      * [https://www.youtube.com/watch?v=zqfzvHCcvZs]
      */
     const FRotationMatrix R(view.Rotation);
-    const FVector fwd   = R.GetScaledAxis(EAxis::X);
+    const FVector fwd = R.GetScaledAxis(EAxis::X);
     const FVector right = R.GetScaledAxis(EAxis::Y);
-    const FVector up    = R.GetScaledAxis(EAxis::Z);
+    const FVector up = R.GetScaledAxis(EAxis::Z);
 
     const FVector p = (worldPos - view.Location) + right * offset.X + up * offset.Y + fwd * offset.Z;
 
     // fov correction
-    const float TanCur    = FMath::Tan(FMath::DegreesToRadians(view.FOV * 0.5f));
+    const float TanCur = FMath::Tan(FMath::DegreesToRadians(view.FOV * 0.5f));
     const float TanTarget = FMath::Tan(FMath::DegreesToRadians(targetFOV * 0.5f));
-    const float Ratio     = TanCur / TanTarget;
-    const FVector Axial   = fwd * FVector::DotProduct(p, fwd);
-    const FVector Q       = Axial + (p - Axial) * Ratio;
+    const float Ratio = TanCur / TanTarget;
+    const FVector Axial = fwd * FVector::DotProduct(p, fwd);
+    const FVector Q = Axial + (p - Axial) * Ratio;
 
     // depth calc
-    const float Near   = GNearClippingPlane;
-    const FVector Dir  = Q.GetSafeNormal();
-    const float CosT   = FVector::DotProduct(Dir, fwd);
+    const float Near = GNearClippingPlane;
+    const FVector Dir = Q.GetSafeNormal();
+    const float CosT = FVector::DotProduct(Dir, fwd);
     const FVector NearPt = (Dir / CosT) * Near;
-    const FVector D    = Q - NearPt;
-    const float Step   = (FVector::DotProduct(D, fwd) <= 0.f) ? 1.f : 0.f;
-    const float S      = FMath::Max(Step, targetRenderScaleInDepth);
+    const FVector D = Q - NearPt;
+    const float Step = (FVector::DotProduct(D, fwd) <= 0.f) ? 1.f : 0.f;
+    const float S = FMath::Max(Step, targetRenderScaleInDepth);
 
     return view.Location + NearPt + D * S;
 }
@@ -469,34 +485,34 @@ void ACommonWeapon::_shootBullet(
             true);
     }
 
-/*
-#if WITH_EDITOR
-    // draw debug line from the gun to the hit point - green if hit, red if no hit
-    DrawDebugLine(
-        GetWorld(),
-        startPoint,
-        bHitSomething ? hit.ImpactPoint : endPoint,
-        bHitSomething ? FColor::Emerald : FColor::Orange,
-        false,
-        5.0f,
-        0,
-        1.0f
-    );
-    // hit point circle
-    if (bHitSomething)
-        DrawDebugSphere(
+    /*
+    #if WITH_EDITOR
+        // draw debug line from the gun to the hit point - green if hit, red if no hit
+        DrawDebugLine(
             GetWorld(),
-            hit.ImpactPoint,
-            48.f,
-            16.f,
+            startPoint,
+            bHitSomething ? hit.ImpactPoint : endPoint,
             bHitSomething ? FColor::Emerald : FColor::Orange,
             false,
-            5.f,
+            5.0f,
             0,
             1.0f
         );
-#endif
-*/
+        // hit point circle
+        if (bHitSomething)
+            DrawDebugSphere(
+                GetWorld(),
+                hit.ImpactPoint,
+                48.f,
+                16.f,
+                bHitSomething ? FColor::Emerald : FColor::Orange,
+                false,
+                5.f,
+                0,
+                1.0f
+            );
+    #endif
+    */
 
     if (muzzleParticle)
     {
@@ -516,7 +532,7 @@ void ACommonWeapon::_shootBullet(
         // SpawnSystemAttached can return null if the pool is exhausted
         if (spawnedSystem) spawnedSystem->Activate();
     }
-    
+
     _onBulletShot(bHitSomething);
 
     _reduceMagAmmoCount(1);
@@ -528,6 +544,26 @@ void ACommonWeapon::_shootBullet(
 
 void ACommonWeapon::_perGunShootBullet()
 {
+    const EFireMode e = getWeaponFireMode();
+    const bool cooldown = _isWeaponOnCooldown();
+    if (cooldown && e == EFireMode::Automatic)
+    {
+        GetWorldTimerManager().ClearTimer(_timerHandle_handleRefire_);
+        
+        float const remaining = GetWorldTimerManager().GetTimerRemaining(_timerHandle_handleCooldownAfterFire_);
+        GetWorldTimerManager().SetTimer(
+            _timerHandle_handleRefire_,
+            this,
+            &ACommonWeapon::_perGunShootBullet,
+            _weaponConfig ? _weaponConfig->fireRate : 0.1f,
+            true,
+            remaining + 0.01f
+        );
+        return;
+    }
+    if (cooldown) return;
+    
+    
     if (_currMagAmmoCount_ > 0 && _isFireHeld)
     {
         _updateState(EWeaponState::Firing);
@@ -554,7 +590,12 @@ bool ACommonWeapon::_canFire() const
         return false;
     }
 
-    return !_isOnCooldown && _isFireHeld;
+    return !_isWeaponOnCooldown() && _isFireHeld;
+}
+
+bool ACommonWeapon::_isWeaponOnCooldown() const
+{
+    return GetWorldTimerManager().IsTimerActive(_timerHandle_handleCooldownAfterFire_);
 }
 
 
@@ -617,7 +658,6 @@ void ACommonWeapon::_applyRenderOnTopParams_(bool isPickup)
 }
 
 
-
 #pragma region derived weapons
 APrimaryWeapon::APrimaryWeapon()
 {
@@ -643,4 +683,4 @@ ATacticalKnife::ATacticalKnife()
     _weaponPickupType = EWeaponPickupType::NonPickupable;
 }
 
-#pragma endregion 
+#pragma endregion

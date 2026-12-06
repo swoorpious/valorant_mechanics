@@ -136,7 +136,7 @@ void AVal_Character::Tick(float DeltaTime)
             FColor::Magenta,
             FString::Printf(
                 TEXT("Player Velocity: %s"),
-                *_charMovementComponent->Velocity.ToString()
+                *_charMovementComponent->GetLastUpdateVelocity().ToString()
             ));
     }
 }

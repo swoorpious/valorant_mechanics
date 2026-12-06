@@ -67,7 +67,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire Properties", meta = (EditCondition = "hasMag", EditConditionHides, Unit = "ms"))
     float reloadTime = 0.0f; // ms
     
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire Properties", meta=(DisplayName="Fire Rate (bullets/s)"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire Properties", meta=(DisplayName="Fire Rate (s/bullets)"))
     float fireRate = 0.0f; // time between each bullet
     
     // TODO: add vectors that define bullet spread
