@@ -26,6 +26,49 @@
 #include "ValorantMechanics/Player/Controller/Val_PlayerController.h"
 // #include "ValorantMechanics/Player/Controller/Val_PlayerController.h"
 
+/**
+ * staged recoil / spread patterns: Controlled -> Growing -> Saturated.
+ * the nth bullet of a spray reads Controlled[n] while n is inside Controlled,
+ * then Growing[n - C] inside Growing, then Saturated wraps forever on whatever
+ * is left. a missing / empty stage simply has size 0 and is skipped.
+ */
+namespace
+{
+    using FPatternMap = TMap<ERecoilType, FGunRecoilMechanicPattern>;
+
+    const TArray<FVector2D>* stagePoints(const FPatternMap& map, ERecoilType stage)
+    {
+        const FGunRecoilMechanicPattern* pattern = map.Find(stage);
+        return pattern ? &pattern->Points : nullptr;
+    }
+
+    int32 stageSize(const FPatternMap& map, ERecoilType stage)
+    {
+        const TArray<FVector2D>* points = stagePoints(map, stage);
+        return points ? points->Num() : 0;
+    }
+
+    // how many bullets it takes before this pattern is fully saturated
+    int32 saturationStart(const FPatternMap& map)
+    {
+        return stageSize(map, ERecoilType::Controlled) + stageSize(map, ERecoilType::Growing);
+    }
+
+    FVector2D samplePattern(const FPatternMap& map, int32 shotIndex)
+    {
+        for (const ERecoilType stage : {ERecoilType::Controlled, ERecoilType::Growing})
+        {
+            const int32 size = stageSize(map, stage);
+            if (shotIndex < size) return (*stagePoints(map, stage))[shotIndex];
+            shotIndex -= size;
+        }
+
+        const TArray<FVector2D>* saturated = stagePoints(map, ERecoilType::Saturated);
+        if (!saturated || saturated->Num() == 0) return FVector2D::ZeroVector;
+        return (*saturated)[shotIndex % saturated->Num()];
+    }
+}
+
 
 // Sets default values
 ACommonWeapon::ACommonWeapon()
@@ -117,28 +160,43 @@ void ACommonWeapon::fireStart()
 {
     LOGObjName(this, LogActor, Display, "weapon fire down");
     _isFireHeld = true;
-    if (!_canFire() || _currMagAmmoCount_ == 0) return;
 
-    switch (_weaponConfig->fireMode)
+    if (!_canFire())
     {
-    case EFireMode::Manual:
-        _perGunShootBullet();
-        break;
-    case EFireMode::Semi_Automatic:
-        // might need 
-        _perGunShootBullet();
-        break;
-    case EFireMode::Automatic:
-        GetWorldTimerManager().SetTimer(
+        if (_weaponConfig && _currMagAmmoCount_ == 0)
+            LOGObjName(this, LogActor, Display, "cannot fire: no ammo");
+        return;
+    }
+
+    // a press that lands inside the cooldown window must NOT be swallowed -
+    // it's scheduled for the moment the cooldown ends instead.
+    const float wait = _getCooldownRemaining();
+    FTimerManager& timers = GetWorldTimerManager();
+
+    if (_weaponConfig->fireMode == EFireMode::Automatic)
+    {
+        float firstDelay = wait;
+        if (wait <= 0.f)
+        {
+            _perGunShootBullet();       // first bullet goes out immediately
+            if (!_canFire()) return;    // that bullet emptied the mag - nothing to schedule
+            firstDelay = _getCooldownRemaining();
+        }
+
+        timers.SetTimer(
             _timerHandle_handleRefire_,
             this,
             &ACommonWeapon::_perGunShootBullet,
-            _weaponConfig ? _weaponConfig->fireRate : 0.1f,
+            _getFireInterval(),
             true,
-            0.f
+            firstDelay
         );
-        break;
     }
+    else if (wait <= 0.f)
+        _perGunShootBullet();
+    else
+        // if manual / semi-auto clicked slightly early: buffer it
+        timers.SetTimer(_timerHandle_handleRefire_, this, &ACommonWeapon::_perGunShootBullet, wait, false);
 }
 
 void ACommonWeapon::fireEnd()
@@ -146,18 +204,17 @@ void ACommonWeapon::fireEnd()
     LOGObjName(this, LogActor, Display, "weapon fire stop");
     _isFireHeld = false;
 
-    float timeForNextShot = GetWorldTimerManager().GetTimerRemaining(_timerHandle_handleRefire_);
     GetWorldTimerManager().ClearTimer(_timerHandle_handleRefire_);
-    if (timeForNextShot > 0.f)
-        GetWorldTimerManager().SetTimer(
-            _timerHandle_handleCooldownAfterFire_,
-            FTimerDelegate(),
-            timeForNextShot,
-            false,
-            timeForNextShot
-        );
 
-    _updateState(EWeaponState::Idle);
+    // after letting go, the next shot can't come sooner than fireCooldownTime
+    // after the LAST bullet (never shortens the normal fireRate gap)
+    if (_weaponConfig)
+        _nextShotTime = FMath::Max(_nextShotTime, _lastShotTime + static_cast<double>(_weaponConfig->fireCooldownTime));
+
+    // only leave Firing - releasing the mouse mid-reload / mid-equip must not
+    // interrupt those states back to Idle (that let you shoot while reloading)
+    if (_weaponState == EWeaponState::Firing)
+        _updateState(EWeaponState::Idle);
 }
 
 
@@ -167,6 +224,7 @@ void ACommonWeapon::tryWeaponReload()
     // and that we can actually reload
     if (!_weaponConfig ||
         _currMagCount_ == 0 ||
+        _currMagAmmoCount_ >= _weaponConfig->magSize ||
         _weaponState == EWeaponState::Equip_Default ||
         _weaponState == EWeaponState::Equip_Fast ||
         _weaponState == EWeaponState::Reloading ||
@@ -174,6 +232,8 @@ void ACommonWeapon::tryWeaponReload()
     )
         return;
 
+    // stop any running auto-fire loop; _onWeaponReloaded() restarts it if the trigger is still held
+    GetWorldTimerManager().ClearTimer(_timerHandle_handleRefire_);
 
     _updateState(EWeaponState::Reloading);
     GetWorldTimerManager().SetTimer(
@@ -227,10 +287,9 @@ void ACommonWeapon::weaponEquip(EEquipType type)
     SetActorHiddenInGame(false);
 
     _isEquipActive_ = true;
+    _resetRecoil();
     _broadcastAssetChanged();
 
-    // set correct equip state BEFORE starting the timer, and don't call
-    // _onWeaponEquipped() immediately — let the timer do it.
     if (type == EEquipType::EquipFast)
     {
         _updateState(EWeaponState::Equip_Fast);
@@ -266,7 +325,10 @@ void ACommonWeapon::weaponUnequip()
 
     GetWorldTimerManager().ClearTimer(_timerHandle_handleEquip_);
     GetWorldTimerManager().ClearTimer(_timerHandle_handleRefire_);
+    GetWorldTimerManager().ClearTimer(_timerHandle_handleReload_); // swapping away cancels an in-progress reload
     _updateState(EWeaponState::None);
+
+    _resetRecoil();
 }
 
 // Called when the game starts or when spawned
@@ -289,6 +351,8 @@ void ACommonWeapon::BeginPlay()
 void ACommonWeapon::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
+
+    _updateRecoilVisual(DeltaTime);
 
     if (GEngine && _isEquipActive_)
     {
@@ -389,8 +453,7 @@ void ACommonWeapon::_broadcastAssetChanged()
 
 void ACommonWeapon::_reduceMagAmmoCount(uint8 count)
 {
-    if (_currMagAmmoCount_ > 0)
-        _currMagAmmoCount_ -= count;
+    _currMagAmmoCount_ = (count >= _currMagAmmoCount_) ? 0 : static_cast<uint8>(_currMagAmmoCount_ - count);
 }
 
 void ACommonWeapon::_reduceMagCount(uint8 count)
@@ -452,21 +515,25 @@ FVector ACommonWeapon::_viewModelWPO(const FVector worldPos, const FVector offse
  * _onBulletShot(), not in here.
  */
 void ACommonWeapon::_shootBullet(
-    /*
-     * TODO parameters for adjusting the error in fire, in degrees
+    /**
+     * this shot's independent random spread jitter (degrees, yaw/pitch) - on
+     * top of whatever the accumulated recoil target currently is.
+     * 
+     * never accumulates between shots; it's calc'd fresh each time in
+     * _perGunShootBullet() and only ever affects *this* one trace.
      */
+    const FVector2D& spreadOffset
 )
 {
     if (!_ownerCharacter_ || !_weaponConfig || _currMagAmmoCount_ <= 0) return;
 
     FCollisionQueryParams queryParams = FCollisionQueryParams(SCENE_QUERY_STAT(WeaponTrace), false, _ownerCharacter_);
 
-    // TODO: update to gameplay camera once implemented
     const auto& e = _ownerCharacter_->characterMeshCamera;
-    if (!e) return; // guard against null camera
+    if (!e) return;
 
     const FVector startPoint = e->GetComponentLocation();
-    const FVector endPoint = e->GetForwardVector() * _weaponConfig->maxRange + startPoint;
+    const FVector endPoint = _getAimDirectionForShot(spreadOffset) * _weaponConfig->maxRange + startPoint;
 
     const bool bHitSomething = GetWorld()->LineTraceSingleByChannel(hit, startPoint, endPoint, ECC_Visibility,
                                                                     queryParams);
@@ -485,34 +552,6 @@ void ACommonWeapon::_shootBullet(
             true);
     }
 
-    /*
-    #if WITH_EDITOR
-        // draw debug line from the gun to the hit point - green if hit, red if no hit
-        DrawDebugLine(
-            GetWorld(),
-            startPoint,
-            bHitSomething ? hit.ImpactPoint : endPoint,
-            bHitSomething ? FColor::Emerald : FColor::Orange,
-            false,
-            5.0f,
-            0,
-            1.0f
-        );
-        // hit point circle
-        if (bHitSomething)
-            DrawDebugSphere(
-                GetWorld(),
-                hit.ImpactPoint,
-                48.f,
-                16.f,
-                bHitSomething ? FColor::Emerald : FColor::Orange,
-                false,
-                5.f,
-                0,
-                1.0f
-            );
-    #endif
-    */
 
     if (muzzleParticle)
     {
@@ -544,35 +583,80 @@ void ACommonWeapon::_shootBullet(
 
 void ACommonWeapon::_perGunShootBullet()
 {
-    const EFireMode e = getWeaponFireMode();
-    const bool cooldown = _isWeaponOnCooldown();
-    if (cooldown && e == EFireMode::Automatic)
+    if (!_canFire())
     {
         GetWorldTimerManager().ClearTimer(_timerHandle_handleRefire_);
-        
-        float const remaining = GetWorldTimerManager().GetTimerRemaining(_timerHandle_handleCooldownAfterFire_);
-        GetWorldTimerManager().SetTimer(
-            _timerHandle_handleRefire_,
-            this,
-            &ACommonWeapon::_perGunShootBullet,
-            _weaponConfig ? _weaponConfig->fireRate : 0.1f,
-            true,
-            remaining + 0.01f
-        );
+        if (_weaponState == EWeaponState::Firing)
+            _updateState(EWeaponState::Idle);
         return;
     }
-    if (cooldown) return;
-    
-    
-    if (_currMagAmmoCount_ > 0 && _isFireHeld)
+
+    // fireStart() uses this to schedule a press that lands inside the cooldown window
+    // fireEnd() uses _lastShotTime for fireCooldownTime
+    const double now = GetWorld()->GetTimeSeconds();
+    _lastShotTime = now;
+    _nextShotTime = now + FMath::Max(_weaponConfig->fireRate, 0.f);
+
+    _updateState(EWeaponState::Firing);
+    LOGObjName(this, LogActor, Display, "_perGunShootBullet with ammo count: %d", _currMagAmmoCount_);
+
+    const bool isCrouched = _ownerCharacter_ && _ownerCharacter_->bIsCrouched;
+
+    const int32 shotIndex = FMath::FloorToInt(_bulletHeat);
+
+    if (_weaponConfig)
     {
-        _updateState(EWeaponState::Firing);
-        LOGObjName(this, LogActor, Display, "_perGunShootBullet with ammo count: %d", _currMagAmmoCount_);
+        const float recoilRandomness = isCrouched
+            ? _weaponConfig->recoilPatternRandomnessFactorWhenCrouched
+            : _weaponConfig->recoilPatternRandomnessFactor;
+
+        if (recoilRandomness > 0.f)
+        {
+            const FVector2D recoilBase = samplePattern(_weaponConfig->recoilPattern, shotIndex) * recoilRandomness;
+
+            const FVector2D recVariation = _weaponConfig->recoilPatternMinMaxVariation;
+            const FVector2D recoilJitter = FVector2D(
+                FMath::FRandRange(recVariation.X, recVariation.Y),
+                FMath::FRandRange(recVariation.X, recVariation.Y));
+            _recoilTargetOffset += recoilBase + recoilJitter;
+        }
     }
-    _shootBullet();
+
+    FVector2D spreadOffsetThisShot = FVector2D::ZeroVector;
+    if (_weaponConfig)
+    {
+        const float spreadRandomness = isCrouched
+            ? _weaponConfig->bulletSpreadRandomnessFactorWhenCrouched
+            : _weaponConfig->bulletSpreadRandomnessFactor;
+
+        if (spreadRandomness > 0.f)
+        {
+            FVector2D spreadBase = FVector2D::ZeroVector;
+            if (shotIndex == 0)
+                spreadBase = FVector2D(_weaponConfig->firstShotSpread_HipFire, _weaponConfig->firstShotSpread_HipFire);
+            else
+                spreadBase = samplePattern(_weaponConfig->bulletSpreadPattern, shotIndex) * spreadRandomness;
+
+            const FVector2D bulletVariation = _weaponConfig->bulletSpreadMinMaxVariation;
+            spreadOffsetThisShot = spreadBase + FVector2D(
+                FMath::FRandRange(bulletVariation.X, bulletVariation.Y),
+                FMath::FRandRange(bulletVariation.X, bulletVariation.Y));
+        }
+    }
+
+    _bulletHeat += 1.f;
+
+    _shootBullet(spreadOffsetThisShot);
+
+    if (_ownerCharacter_)
+        _ownerCharacter_->getOnBulletFiredDelegate()->Broadcast(_recoilTargetOffset + spreadOffsetThisShot);
 }
 
 
+/**
+ * a bullet can never be shot if 
+ * (empty mag, reload, equip, block, fire released)
+ */
 bool ACommonWeapon::_canFire() const
 {
     if (!_weaponConfig ||
@@ -582,20 +666,139 @@ bool ACommonWeapon::_canFire() const
         _weaponState == EWeaponState::Blocked)
         return false;
 
-    // check current mag ammo instead of total ammo available
-    // since total ammo can be non-zero but currently available is still zero
-    if (_currMagAmmoCount_ <= 0)
-    {
-        LOGObjName(this, LogTemp, Display, "cannot fire: no ammo");
-        return false;
-    }
-
-    return !_isWeaponOnCooldown() && _isFireHeld;
+    return _currMagAmmoCount_ > 0;
 }
 
 bool ACommonWeapon::_isWeaponOnCooldown() const
 {
-    return GetWorldTimerManager().IsTimerActive(_timerHandle_handleCooldownAfterFire_);
+    return _getCooldownRemaining() > 0.f;
+}
+
+// seconds until the next bullet can be shot (0 = ready)
+float ACommonWeapon::_getCooldownRemaining() const
+{
+    const UWorld* world = GetWorld();
+    if (!world) return 0.f;
+    return static_cast<float>(FMath::Max(0.0, _nextShotTime - world->GetTimeSeconds()));
+}
+
+float ACommonWeapon::_getFireInterval() const
+{
+    // SetTimer treats a rate <= 0 as "clear the timer", so never hand it 0
+    return _weaponConfig ? FMath::Max(_weaponConfig->fireRate, 0.01f) : 0.1f;
+}
+
+
+/**
+ * ticked every frame while this weapon is equipped
+ *  1. cool _bulletHeat (the spray's bullet counter) back down
+ *  2. once the spray is over, decay the *target* offset back to zero over
+ *     recoilResetDuration
+ *  3. lerp the visual offset toward whatever the target currently is - this
+ *     is the only place that ever calls SetLookInput for recoil
+ *
+ * "spray is over" = trigger released OR the gun can't fire anymore (mag empty,
+ * reloading, equipping...). a held trigger on an empty gun is not a spray.
+ */
+void ACommonWeapon::_updateRecoilVisual(float DeltaTime)
+{
+    if (!_ownerCharacter_ || !_weaponConfig) return;
+
+    const UWorld* world = GetWorld();
+    if (!world) return;
+
+    const bool bAuto = _weaponConfig->fireMode == EFireMode::Automatic;
+    const bool bTriggerSpraying = _isFireHeld && _canFire();
+    const float resetDuration = FMath::Max(_weaponConfig->recoilResetDuration, KINDA_SMALL_NUMBER);
+    const bool bResetWindowElapsed = (world->GetTimeSeconds() - _lastShotTime) >= resetDuration;
+
+    // semi/manual have no spray to sustain: once recoilResetDuration has passed
+    // since the last bullet they settle even if the button is still down.
+    const bool bCooling = !bTriggerSpraying || (!bAuto && bResetWindowElapsed);
+
+    // --- 1. bullet counter
+    if (_bulletHeat > 0.f)
+    {
+        if (bAuto && !bTriggerSpraying)
+        {
+            /**
+             * gradual: Saturated -> Growing -> Controlled.
+             * 
+             * heat is first pulled down to where Saturated begins
+             * (wrapping saturated bullets don't buy extra cool-down time),
+             * then drains linearly so that the whole Controlled+Growing span takes recoilResetDuration
+             */
+            const float start = static_cast<float>(FMath::Max(
+                saturationStart(_weaponConfig->recoilPattern),
+                saturationStart(_weaponConfig->bulletSpreadPattern)));
+
+            if (start <= 0.f)
+                _bulletHeat = 0.f;
+            else
+            {
+                _bulletHeat = FMath::Min(_bulletHeat, start);
+                _bulletHeat = FMath::Max(0.f, _bulletHeat - (start / resetDuration) * DeltaTime);
+            }
+        }
+        else if (!bAuto && bResetWindowElapsed)
+        {
+            _bulletHeat = 0.f; // semi/manual: pattern restarts after recoilResetDuration
+        }
+    }
+
+    // --- 2. recoil offset decay
+    if (bCooling && !_recoilTargetOffset.IsNearlyZero())
+    {
+        const float decayAlpha = FMath::Clamp(DeltaTime / resetDuration, 0.f, 1.f);
+        _recoilTargetOffset = FMath::Lerp(_recoilTargetOffset, FVector2D::ZeroVector, decayAlpha);
+
+        if (_recoilTargetOffset.SizeSquared() < KINDA_SMALL_NUMBER)
+            _recoilTargetOffset = FVector2D::ZeroVector;
+    }
+
+    // --- 3. visual lerp
+    if (_recoilAppliedOffset.Equals(_recoilTargetOffset, KINDA_SMALL_NUMBER)) return;
+
+    const float applyAlpha = FMath::Clamp(DeltaTime * _weaponConfig->recoilApplySpeed, 0.f, 1.f);
+    _recoilAppliedOffset = FMath::Lerp(_recoilAppliedOffset, _recoilTargetOffset, applyAlpha);
+
+    const FRotator base = _ownerCharacter_->getLastLookRotator(); // clean, recoil-free aim
+    _ownerCharacter_->SetLookInput(FVector2D(base.Yaw, base.Pitch) + _recoilAppliedOffset, false);
+}
+
+
+// snaps everything back to zero recoil - called on equip and on unequip
+void ACommonWeapon::_resetRecoil()
+{
+    _recoilTargetOffset = FVector2D::ZeroVector;
+    _recoilAppliedOffset = FVector2D::ZeroVector;
+    _bulletHeat = 0.f;
+
+    if (_ownerCharacter_)
+    {
+        const FRotator base = _ownerCharacter_->getLastLookRotator();
+        _ownerCharacter_->SetLookInput(FVector2D(base.Yaw, base.Pitch), false);
+    }
+}
+
+
+/**
+ * where *this* shot should go
+ * - independent of whatever the visual camera transform currently looks like mid-lerp.
+ * combines the accumulated recoil target with this one shot's independent spread jitter.
+ */
+FVector ACommonWeapon::_getAimDirectionForShot(const FVector2D& spreadOffset) const
+{
+    if (!_ownerCharacter_) return FVector::ForwardVector;
+
+    const FRotator base = _ownerCharacter_->getLastLookRotator();
+    const FVector2D total = _recoilTargetOffset + spreadOffset;
+    const FRotator aim(
+        FMath::Clamp(base.Pitch + total.Y, -89.999f, 89.999f),
+        base.Yaw + total.X,
+        0.f
+    );
+    return aim.Vector();
 }
 
 

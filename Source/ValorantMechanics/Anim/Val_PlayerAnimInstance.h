@@ -69,14 +69,26 @@ protected:
     UPROPERTY(BlueprintReadOnly, EditAnywhere, Category = "Valorant Animations|Animation Data Asset", meta=(DisplayName = "Character Is Holding Gun"))
     bool isHoldingGun = false;
     
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Valorant Animations|Weapon", meta=(ToolTip="Blend duration to the offset rising value: 1 / value (in s)"))
+    float _recoilRiseSpeed = 33.f;
+    
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Valorant Animations|Weapon", meta=(ToolTip="Blend duration to the offset falloff value: 1 / value (in s)"))
+    float _recoilFallSpeed = 6.7f;
+    
     UPROPERTY(EditAnywhere, Transient, BlueprintReadOnly, Category = "Valorant Input")
     FVector2D _lastLookVector = FVector2D::ZeroVector;
 
     UPROPERTY(EditAnywhere, Transient, BlueprintReadOnly, Category = "Valorant Input|Arm Sway", meta = (DisplayName = "Final Arm Rotation"))
     FRotator _finalArmRotation = FRotator::ZeroRotator;
 
+    UPROPERTY(EditAnywhere, Transient, BlueprintReadOnly, Category = "Valorant Input|Arm Sway", meta = (DisplayName = "Fire Kick Rotation"))
+    FRotator _fireKickRotation = FRotator::ZeroRotator;
+
     UPROPERTY(EditAnywhere, Transient, BlueprintReadOnly, Category = "Valorant Input|Arm Sway", meta = (DisplayName = "Final Arm Offset"))
     FVector _finalArmOffset = FVector::ZeroVector;
+    
+    UPROPERTY(EditAnywhere, Transient, BlueprintReadOnly, Category = "Valorant Input|Arm Sway", meta = (DisplayName = "Fire Kick Offset"))
+    FVector2D _fireKickAppliedOffset = FVector2D::ZeroVector;
 
     // how fast duck/lag interpolate toward their target each tick (used as a Lerp alpha, not a spring)
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valorant Input|Arm Sway")
@@ -115,9 +127,13 @@ private:
     void _updateWeaponAnimAsset(UVal_WeaponAnimConfig* newAnimConfig);
     void _updateWeaponStateChange(const EWeaponState newState);
     void _updateMovementStateChange(const EMovementState newState);
+    void _updateBulletFired(const FVector2D& offset);
     void _playWeaponStateBasedMontage();
     void _updateArmSway(float DeltaSeconds);
-    
+    void _updateFireKick(float DeltaSeconds);
+
+    FVector2D _fireKickTargetOffset = FVector2D::ZeroVector;
+
     UPROPERTY() TObjectPtr<UVal_InputSystem> valInput = nullptr;
     UPROPERTY() TObjectPtr<UVal_CharacterMovementComponent> valMovement = nullptr;
     

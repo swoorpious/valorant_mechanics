@@ -51,7 +51,13 @@ public:
     FOnWeaponChanged* getOnWeaponChangedDelegate();
     FOnWeaponStateChanged* getOnWeaponStateChangedDelegate();
     FOnMovementStateChanged* getOnMovementStateChangedDelegate();
+    // broadcasts (accumulated recoil + this shot's spread) every time a bullet
+    // fires, so the anim instance can align the arms to where it actually went.
+    // FOnBulletFired must be added to PlayerDelegateDefinition.h, e.g.:
+    //   DECLARE_MULTICAST_DELEGATE_OneParam(FOnBulletFired, const FVector2D&);
+    FOnBulletFired* getOnBulletFiredDelegate();
     
+    inline FRotator getLastLookRotator() const;
 
 #pragma region COMPONENT SETUP
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Valorant Character|Character Setup|Scene")
@@ -108,6 +114,13 @@ public:
     bool isHoldingGun(); // melee is not a gun
 
     void AddMovementInput(FVector WorldDirection, float ScaleValue = 1, bool bForce = false) override;
+    /**
+     * @param lookVector The look value to add with no additional scaling
+     * @param shouldCacheValue If should store this value for getLastLookValue()
+     */
+    void AddLookInput(const FVector2D lookVector);
+    void SetLookInput(const FVector2D lookVector, bool shouldCacheValue);
+    
     virtual void Jump() override;
     void Walk(bool started);
     void Crouch(bool bClientSimulation = false) override;
@@ -132,6 +145,17 @@ protected:
      */
     EMovementState _movementState = EMovementState::None;
 
+    /**
+     * yaw: actor rotation
+     * pitch: relative scene component rotation
+     * roll: 0.f (never adjusted)
+     *
+     * this is the player's recoil-free intended aim. weapon recoil is
+     * applied visually via SetLookInput(..., shouldCacheValue=false), which
+     * deliberately never touches this field - see ACommonWeapon::_updateRecoilVisual
+     * and AddLookInput() below.
+     */
+    FRotator _lastLookRotation = FRotator::ZeroRotator;
     bool _isWalking = false; // true while the walk key (alternate movement) is held
     void _updateMovementState(EMovementState newState);
     void _updateMovementStateFromInput();
@@ -161,5 +185,6 @@ private:
     FOnWeaponChanged _onWeaponChangedDelegate_;
     FOnWeaponStateChanged _onWeaponStateChangedDelegate_;
     FOnMovementStateChanged _onMovementStateChangedDelegate_;
+    FOnBulletFired _onBulletFiredDelegate_;
 
 };

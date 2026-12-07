@@ -18,6 +18,7 @@
 #include "Components/AudioComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 // #include "Engine/LocalPlayer.h"
+#include "SAdvancedRotationInputBox.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ValorantMechanics/Weapon/Val_WeaponAnimConfig.h"
@@ -91,13 +92,21 @@ void AVal_Character::BeginPlay()
     if (!_charMovementComponent) LOGObjName(this, Val_Player, Error, "_charMovementComponent is likely a nullptr.");
     if (!_playerAnimInstance) LOGObjName(this, Val_Player, Error, "_playerAnimInstance is likely a nullptr.");
 
+    // must happen BEFORE weapon spawning/auto-equip below - weaponEquip() now
+    // reads getLastLookRotator() (via _resetRecoil()) to establish its clean
+    // recoil baseline, and would otherwise read the zero-initialized default
+    _lastLookRotation = FRotator(
+        sceneComponent->GetRelativeRotation().Pitch,
+        GetActorRotation().Yaw,
+        0.f
+        );
+
     if (const auto* e = GetWorld()->GetAuthGameMode<AVal_DefaultGameMode>())
     {
         if (e->meleeToSpawn)     SpawnWeapon(e->meleeToSpawn,     !e->secondaryToSpawn && !e->primaryToSpawn);
         if (e->secondaryToSpawn) SpawnWeapon(e->secondaryToSpawn, !e->primaryToSpawn);
         if (e->primaryToSpawn)   SpawnWeapon(e->primaryToSpawn,   true);
     }
-
     
     /*
      * make mesh render always on top
@@ -276,6 +285,52 @@ bool AVal_Character::isHoldingGun()
 void AVal_Character::AddMovementInput(FVector WorldDirection, float ScaleValue, bool bForce)
 {
     Super::AddMovementInput(WorldDirection, ScaleValue, bForce);
+}
+
+void AVal_Character::AddLookInput(const FVector2D lookVector)
+{
+    if (!sceneComponent) return;
+
+    // TODO: implement FOV scaling for ads weapons -> scaleFOV = currentFOV / baseFOV
+    // would use scaleFOV instead later
+    FVector2D const viewportSize = GetWorld()->GetGameViewport()->Viewport->GetSizeXY();
+    float const cameraFOV = characterMeshCamera->FieldOfView;
+
+    double const yaw = _lastLookRotation.Yaw + lookVector.X * (cameraFOV / viewportSize.X);
+    double pitch = _lastLookRotation.Pitch + lookVector.Y * (cameraFOV / viewportSize.X);
+    pitch = FMath::Clamp(pitch, -89.9f, 89.9f);
+
+    _lastLookRotation = FRotator(pitch, yaw, 0.f);
+
+    FVector2D recoilOffset = FVector2D::ZeroVector;
+    if (const ACommonWeapon* weapon = getEquippedWeapon())
+        recoilOffset = weapon->getCurrentRecoilVisualOffset();
+
+    SetLookInput(FVector2D(yaw, pitch) + recoilOffset, false);
+}
+
+void AVal_Character::SetLookInput(const FVector2D lookVector, bool shouldCacheValue)
+{    if (!sceneComponent) return;
+
+    // pCharacter handles yaw
+    FRotator const ac = GetActorRotation();
+    FRotator const yaw = FRotator(
+        ac.Pitch,
+        lookVector.X,
+        ac.Roll);
+    SetActorRotation(yaw); // update yaw (left/right)
+
+
+    // SceneComponent handles pitch
+    FRotator const sc = sceneComponent->GetRelativeRotation();
+    FRotator const pitch = FRotator(
+        FMath::Clamp(lookVector.Y, -89.999f, 89.999f),
+        sc.Yaw,
+        sc.Roll);
+    sceneComponent->SetRelativeRotation(pitch); // update pitch (up/down)
+    
+    if (shouldCacheValue)
+        _lastLookRotation = FRotator(pitch.Pitch, yaw.Yaw, 0.f);
 }
 
 void AVal_Character::Jump()
@@ -474,4 +529,14 @@ FOnWeaponStateChanged* AVal_Character::getOnWeaponStateChangedDelegate()
 FOnMovementStateChanged* AVal_Character::getOnMovementStateChangedDelegate()
 {
     return &_onMovementStateChangedDelegate_;
+}
+
+FOnBulletFired* AVal_Character::getOnBulletFiredDelegate()
+{
+    return &_onBulletFiredDelegate_;
+}
+
+FRotator AVal_Character::getLastLookRotator() const
+{
+    return _lastLookRotation;
 }

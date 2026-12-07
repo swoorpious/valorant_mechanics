@@ -100,6 +100,7 @@ public:
     
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon|Particles")
     TObjectPtr<UNiagaraSystem> impactParticle = nullptr;
+    
 
 
 #pragma endregion UPROPERTY_DECLARATIONS
@@ -118,9 +119,7 @@ public:
     float getWeaponRunSpeed();
     float getWeaponWalkSpeed();
 
-    // picks a random entry out of _sfxConfig->attack. moved here (off the data
-    // asset) so it sits next to _preloadAttackSounds_() - one owner for both
-    // picking a sound and making sure it's actually loaded when picked.
+    // picks a random entry out of _sfxConfig->attack
     UFUNCTION(BlueprintType, BlueprintPure, Category="Weapon")
     USoundBase* getRandomAttackSound() const;
 
@@ -132,6 +131,11 @@ public:
      */
     bool canAltFire() const { return _weaponConfig && _weaponConfig->canAltFire; }
     bool canADS() const { return _weaponConfig && _weaponConfig->canADS; }
+
+    // the recoil currently VISIBLE on screen (lerped) - exposed so the character
+    // can re-add it on top of fresh mouse input in AddLookInput(), otherwise
+    // moving the mouse mid-spray would visually cancel the current kick
+    FVector2D getCurrentRecoilVisualOffset() const { return _recoilAppliedOffset; }
 #pragma endregion //PUBLIC_GETTER_FUNCTIONS
 
     // fireStart() will only shoot one bullet for manual weapons
@@ -173,13 +177,15 @@ protected:
      * add bullet error here by casting to the player character/controller
      */
     UFUNCTION(BlueprintCallable, Category="Weapon")
-    virtual void _shootBullet();
+    virtual void _shootBullet(const FVector2D& spreadOffset = FVector2D::ZeroVector);
     
     UFUNCTION(BlueprintCallable, Category="Weapon")
     virtual void _perGunShootBullet();
     
     bool _canFire() const;
     bool _isWeaponOnCooldown() const;
+    float _getCooldownRemaining() const; // seconds until the next bullet is allowed, 0 = ready
+    float _getFireInterval() const;      // gap between bullets for the auto-fire loop
 
     // override points for derived weapons - base class gives the common behavior,
     // subclasses only need to override the ones they actually want to change.
@@ -193,6 +199,16 @@ protected:
 
     void _updateState(EWeaponState newState);
     void _broadcastAssetChanged();
+
+    // recoil: _recoilTargetOffset is the exact, instant amount (what bullets
+    // actually use); _recoilAppliedOffset is what's currently shown on screen,
+    // lerping toward the target every tick. 
+    //
+    // _updateRecoilVisual() owns that lerp and the post-release decay of the target
+    // back to zero.
+    void _updateRecoilVisual(float DeltaTime);
+    void _resetRecoil();
+    FVector _getAimDirectionForShot(const FVector2D& spreadOffset) const;
 
     void _reduceMagAmmoCount(uint8 count);
     void _reduceMagCount(uint8 count);
@@ -239,7 +255,11 @@ private:
     FTimerHandle _timerHandle_handleRefire_;
     FTimerHandle _timerHandle_handleEquip_;
     FTimerHandle _timerHandle_handleReload_;
-    FTimerHandle _timerHandle_handleCooldownAfterFire_;
+    FTimerHandle _timerHandle_handleRecoilReset_;
+
+    double _lastShotTime = 0.0;
+    double _nextShotTime = 0.0;
+    
     
     UFUNCTION(CallInEditor, Category = "Weapon|Body")
     void _setupAttachments_() const;
@@ -247,7 +267,24 @@ private:
 
     uint8 _currMagAmmoCount_ = 0;
     uint8 _currMagCount_ = 0;
+    
+    /**
+     * the spray's bullet counter, in bullets. floor(_bulletHeat) is the index
+     * into the staged patterns (_weaponConfig->recoilPattern / bulletSpreadPattern):
+     *      Controlled[0..C) -> Growing[0..G) -> Saturated, wrapping on its own size forever.
+     *
+     * +1 for every bullet shot.
+     *
+     * cools down in _updateRecoilVisual():
+     *   automatic: gradually once the trigger is released or the gun can't fire
+     *      (empty/reloading) - Saturated -> Growing -> Controlled, taking
+     *      recoilResetDuration to drain the whole Controlled+Growing span
+     *   semi/manual: back to 0 once recoilResetDuration has passed since the last bullet
+     */
+    float _bulletHeat = 0.f;
 
+    FVector2D _recoilTargetOffset = FVector2D::ZeroVector;
+    FVector2D _recoilAppliedOffset = FVector2D::ZeroVector;
     
     /*
      * methods/properties for rendering on top

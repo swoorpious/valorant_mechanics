@@ -95,28 +95,7 @@ void AVal_PlayerController::PlayerMove() const
 
 void AVal_PlayerController::PlayerLook(const FVector2D lookVector) const
 {
-    FVector2D Look = lookVector * Sensitivity;
-    if (!pCharacter || !pCharacter->sceneComponent) return;
-
-    // TODO: implement FOV scaling for ads weapons -> scaleFOV = currentFOV / baseFOV
-    // would use scaleFOV instead later
-    FVector2D const viewportSize = GetWorld()->GetGameViewport()->Viewport->GetSizeXY();
-    float const cameraFOV = pCharacter->characterMeshCamera->FieldOfView;
-
-    // pCharacter handles yaw
-    FRotator const yaw = pCharacter->GetActorRotation() + FRotator(
-        0,
-        Look.X * (cameraFOV / viewportSize.X),
-        0);
-    pCharacter->SetActorRotation(yaw); // update yaw (left/right)
-
-
-    // SceneComponent handles pitch
-    FRotator pitch = pCharacter->sceneComponent->GetRelativeRotation() + FRotator(
-        Look.Y * (cameraFOV / viewportSize.X),
-        0, 0);
-    pitch.Pitch = FMath::Clamp(pitch.Pitch, -89.9f, 89.9f);
-    pCharacter->sceneComponent->SetRelativeRotation(pitch); // update pitch (up/down)
+    pCharacter->AddLookInput(lookVector * Sensitivity);
 }
 
 void AVal_PlayerController::WeaponFire(const FInputActionInstance& inputInstance)

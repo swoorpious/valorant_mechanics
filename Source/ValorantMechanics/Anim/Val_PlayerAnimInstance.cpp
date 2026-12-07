@@ -33,6 +33,7 @@ void UVal_PlayerAnimInstance::NativeBeginPlay()
     e->getOnWeaponChangedDelegate()->AddUObject(this, &UVal_PlayerAnimInstance::_updateWeaponAnimAsset);
     e->getOnWeaponStateChangedDelegate()->AddUObject(this, &UVal_PlayerAnimInstance::_updateWeaponStateChange);
     e->getOnMovementStateChangedDelegate()->AddUObject(this, &UVal_PlayerAnimInstance::_updateMovementStateChange);
+    e->getOnBulletFiredDelegate()->AddUObject(this, &UVal_PlayerAnimInstance::_updateBulletFired);
     valPlayer = e;
     valMovement = e->GetValMovementComponent();
     LOGObjName(this, LogAnimation, Warning, "Subscribed. this=%p character=%p", this, e);
@@ -63,7 +64,8 @@ void UVal_PlayerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
     if (valMovement) isFalling = valMovement->IsFalling();
 
     _updateArmSway(DeltaSeconds);
-
+    _updateFireKick(DeltaSeconds);
+    
 }
 
 void UVal_PlayerAnimInstance::NativeUninitializeAnimation()
@@ -75,6 +77,7 @@ void UVal_PlayerAnimInstance::NativeUninitializeAnimation()
         valPlayer->getOnWeaponChangedDelegate()->RemoveAll(this);
         valPlayer->getOnWeaponStateChangedDelegate()->RemoveAll(this);
         valPlayer->getOnMovementStateChangedDelegate()->RemoveAll(this);
+        valPlayer->getOnBulletFiredDelegate()->RemoveAll(this);
     }
 
     valMovement = nullptr;
@@ -115,6 +118,11 @@ void UVal_PlayerAnimInstance::_updateMovementStateChange(const EMovementState ne
 {
     _movementState = newState;
     LOGObjName(this, LogAnimation, Log, "updating movement state: %d", static_cast<uint8>(newState));
+}
+
+void UVal_PlayerAnimInstance::_updateBulletFired(const FVector2D& offset)
+{
+    _fireKickTargetOffset = offset;
 }
 
 void UVal_PlayerAnimInstance::_playWeaponStateBasedMontage()
@@ -187,4 +195,16 @@ void UVal_PlayerAnimInstance::_updateArmSway(float DeltaSeconds)
     _finalArmRotation.Pitch = 0.f;
     _finalArmRotation.Yaw   = 0.f;
     _finalArmRotation.Roll  = FMath::Lerp(_finalArmRotation.Roll, targetLagRoll, armSwayAlpha);
+}
+
+void UVal_PlayerAnimInstance::_updateFireKick(float DeltaSeconds)
+{
+    if (_weaponState != EWeaponState::Firing)
+        _fireKickTargetOffset = FVector2D::ZeroVector;
+
+    const float speed = (_weaponState == EWeaponState::Firing) ? _recoilRiseSpeed : _recoilFallSpeed;
+    const float alpha = FMath::Clamp(DeltaSeconds * speed, 0.f, 1.f);
+    _fireKickAppliedOffset = FMath::Lerp(_fireKickAppliedOffset, _fireKickTargetOffset, alpha);
+
+    _fireKickRotation = FRotator(_fireKickAppliedOffset.Y, _fireKickAppliedOffset.X, 0.f);
 }
