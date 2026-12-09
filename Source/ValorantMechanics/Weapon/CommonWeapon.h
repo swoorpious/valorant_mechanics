@@ -229,7 +229,14 @@ protected:
     FWeaponSocketData _socketData;
 
     UFUNCTION(BlueprintCallable, BlueprintCallable, Category="Weapon|Helpers")
-    FVector _viewModelWPO(const FVector worldPos, const FVector offset) const;
+    FVector _viewModelWPO(const FVector worldPos) const;
+    
+    /**
+     * Returns the point on the camera->WPO ray at the real bone's depth.
+     * It lands on the same screen pixel as the WPO bone, but sits at a sane world position.
+     */
+    UFUNCTION(BlueprintCallable, BlueprintCallable, Category="Weapon|Helpers")
+    FVector _alignPosToWPO(const FVector worldPosOfBone) const;
     
     /*
      * properties meant to be set within the child classes 

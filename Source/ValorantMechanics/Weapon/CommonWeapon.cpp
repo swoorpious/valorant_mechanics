@@ -462,15 +462,15 @@ void ACommonWeapon::_reduceMagCount(uint8 count)
         _currMagCount_ -= count;
 }
 
-FVector ACommonWeapon::_viewModelWPO(const FVector worldPos, const FVector offset) const
+FVector ACommonWeapon::_viewModelWPO(const FVector worldPos) const
 {
     FMinimalViewInfo view;
-    AVal_PlayerController* pc;
 
-    if (_ownerCharacter_ && _ownerCharacter_->IsLocallyControlled())
+    if (_ownerCharacter_ && _ownerCharacter_->characterMeshCamera)
     {
-        pc = Cast<AVal_PlayerController>(_ownerCharacter_->GetController());
-        view = pc->PlayerCameraManager->GetCameraCacheView();
+        const AVal_PlayerController* pc = Cast<AVal_PlayerController>(_ownerCharacter_->GetController());
+        if (pc && pc->PlayerCameraManager)
+            view = pc->PlayerCameraManager->GetCameraCacheView();
     }
     else
         return FVector::ZeroVector;
@@ -487,7 +487,7 @@ FVector ACommonWeapon::_viewModelWPO(const FVector worldPos, const FVector offse
     const FVector right = R.GetScaledAxis(EAxis::Y);
     const FVector up = R.GetScaledAxis(EAxis::Z);
 
-    const FVector p = (worldPos - view.Location) + right * offset.X + up * offset.Y + fwd * offset.Z;
+    const FVector p = (worldPos - view.Location);
 
     // fov correction
     const float TanCur = FMath::Tan(FMath::DegreesToRadians(view.FOV * 0.5f));
@@ -506,6 +506,33 @@ FVector ACommonWeapon::_viewModelWPO(const FVector worldPos, const FVector offse
     const float S = FMath::Max(Step, targetRenderScaleInDepth);
 
     return view.Location + NearPt + D * S;
+}
+
+FVector ACommonWeapon::_alignPosToWPO(const FVector worldPosOfBone) const
+{
+    FMinimalViewInfo view;
+    
+    if (_ownerCharacter_ && _ownerCharacter_->characterMeshCamera)
+    {
+        const AVal_PlayerController* pc = Cast<AVal_PlayerController>(_ownerCharacter_->GetController());
+        if (pc && pc->PlayerCameraManager)
+            view = pc->PlayerCameraManager->GetCameraCacheView();
+    }
+    else
+        return worldPosOfBone;
+    
+    // A = worldPosOfBone
+    // B = _viewModelWPO(A)
+    const FVector fwd = view.Rotation.Vector();
+    const FVector B = _viewModelWPO(worldPosOfBone);
+    
+    const float dA = FVector::DotProduct(worldPosOfBone - view.Location, fwd);
+    const float dB = FVector::DotProduct(B - view.Location, fwd);
+    
+    if (dA <= 0.f || dB <= KINDA_SMALL_NUMBER)
+        return worldPosOfBone;
+    
+    return view.Location + (B - view.Location) * dA/dB;
 }
 
 
@@ -604,17 +631,18 @@ void ACommonWeapon::_perGunShootBullet()
 
     const int32 shotIndex = FMath::FloorToInt(_bulletHeat);
 
-    if (_weaponConfig)
+    const UVal_WeaponFireConfig* w = _weaponConfig;
+    if (w)
     {
         const float recoilRandomness = isCrouched
-            ? _weaponConfig->recoilPatternRandomnessFactorWhenCrouched
-            : _weaponConfig->recoilPatternRandomnessFactor;
+            ? w->recoilPatternRandomnessFactorWhenCrouched
+            : w->recoilPatternRandomnessFactor;
 
         if (recoilRandomness > 0.f)
         {
-            const FVector2D recoilBase = samplePattern(_weaponConfig->recoilPattern, shotIndex) * recoilRandomness;
+            const FVector2D recoilBase = samplePattern(w->recoilPattern, shotIndex) * recoilRandomness * w->recoilStrength;
 
-            const FVector2D recVariation = _weaponConfig->recoilPatternMinMaxVariation;
+            const FVector2D recVariation = w->recoilPatternMinMaxVariation;
             const FVector2D recoilJitter = FVector2D(
                 FMath::FRandRange(recVariation.X, recVariation.Y),
                 FMath::FRandRange(recVariation.X, recVariation.Y));
@@ -623,21 +651,21 @@ void ACommonWeapon::_perGunShootBullet()
     }
 
     FVector2D spreadOffsetThisShot = FVector2D::ZeroVector;
-    if (_weaponConfig)
+    if (w)
     {
         const float spreadRandomness = isCrouched
-            ? _weaponConfig->bulletSpreadRandomnessFactorWhenCrouched
-            : _weaponConfig->bulletSpreadRandomnessFactor;
+            ? w->bulletSpreadRandomnessFactorWhenCrouched
+            : w->bulletSpreadRandomnessFactor;
 
         if (spreadRandomness > 0.f)
         {
             FVector2D spreadBase = FVector2D::ZeroVector;
             if (shotIndex == 0)
-                spreadBase = FVector2D(_weaponConfig->firstShotSpread_HipFire, _weaponConfig->firstShotSpread_HipFire);
+                spreadBase = FVector2D(w->firstShotSpread_HipFire, w->firstShotSpread_HipFire);
             else
-                spreadBase = samplePattern(_weaponConfig->bulletSpreadPattern, shotIndex) * spreadRandomness;
+                spreadBase = samplePattern(w->bulletSpreadPattern, shotIndex) * spreadRandomness * w->bulletSpreadStrength;
 
-            const FVector2D bulletVariation = _weaponConfig->bulletSpreadMinMaxVariation;
+            const FVector2D bulletVariation = w->bulletSpreadMinMaxVariation;
             spreadOffsetThisShot = spreadBase + FVector2D(
                 FMath::FRandRange(bulletVariation.X, bulletVariation.Y),
                 FMath::FRandRange(bulletVariation.X, bulletVariation.Y));
