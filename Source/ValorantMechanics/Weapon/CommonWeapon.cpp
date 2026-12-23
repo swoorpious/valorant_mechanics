@@ -203,6 +203,7 @@ void ACommonWeapon::fireEnd()
 {
     LOGObjName(this, LogActor, Display, "weapon fire stop");
     _isFireHeld = false;
+    _lastRecoilMovementJitter = FVector2D::ZeroVector;
 
     GetWorldTimerManager().ClearTimer(_timerHandle_handleRefire_);
 
@@ -630,9 +631,10 @@ void ACommonWeapon::_perGunShootBullet()
     const bool isCrouched = _ownerCharacter_ && _ownerCharacter_->bIsCrouched;
 
     const int32 shotIndex = FMath::FloorToInt(_bulletHeat);
+    FVector2D recoilJitter, recoilMovementJitter = FVector2D::ZeroVector;
 
     const UVal_WeaponFireConfig* w = _weaponConfig;
-    if (w)
+    if (w)      // recoil
     {
         const float recoilRandomness = isCrouched
             ? w->recoilPatternRandomnessFactorWhenCrouched
@@ -643,15 +645,23 @@ void ACommonWeapon::_perGunShootBullet()
             const FVector2D recoilBase = samplePattern(w->recoilPattern, shotIndex) * recoilRandomness * w->recoilStrength;
 
             const FVector2D recVariation = w->recoilPatternMinMaxVariation;
-            const FVector2D recoilJitter = FVector2D(
+            recoilJitter = FVector2D(
                 FMath::FRandRange(recVariation.X, recVariation.Y),
                 FMath::FRandRange(recVariation.X, recVariation.Y));
-            _recoilTargetOffset += recoilBase + recoilJitter;
+            
+            const float recMoveVariation = w->recoilPatternRandomnessFactorWhenMoving;
+            if (!_ownerCharacter_->GetVelocity().IsNearlyZero())
+                recoilMovementJitter = FVector2D(
+                FMath::FRandRange(-recMoveVariation, recMoveVariation),
+                FMath::FRandRange(-recMoveVariation, recMoveVariation));
+            
+            _recoilTargetOffset += recoilBase + recoilJitter + recoilMovementJitter - _lastRecoilMovementJitter;
+            _lastRecoilMovementJitter = recoilMovementJitter;
         }
     }
 
     FVector2D spreadOffsetThisShot = FVector2D::ZeroVector;
-    if (w)
+    if (w)      // bullet spread
     {
         const float spreadRandomness = isCrouched
             ? w->bulletSpreadRandomnessFactorWhenCrouched
@@ -660,15 +670,30 @@ void ACommonWeapon::_perGunShootBullet()
         if (spreadRandomness > 0.f)
         {
             FVector2D spreadBase = FVector2D::ZeroVector;
-            if (shotIndex == 0)
+            if (shotIndex == 0 && _ownerCharacter_->GetVelocity().IsNearlyZero())
                 spreadBase = FVector2D(w->firstShotSpread_HipFire, w->firstShotSpread_HipFire);
             else
                 spreadBase = samplePattern(w->bulletSpreadPattern, shotIndex) * spreadRandomness * w->bulletSpreadStrength;
 
             const FVector2D bulletVariation = w->bulletSpreadMinMaxVariation;
-            spreadOffsetThisShot = spreadBase + FVector2D(
+            FVector2D bulletMovementJitter = FVector2D::ZeroVector;
+            FVector2D bulletJitter = FVector2D(
                 FMath::FRandRange(bulletVariation.X, bulletVariation.Y),
                 FMath::FRandRange(bulletVariation.X, bulletVariation.Y));
+            bulletJitter.X = FMath::Abs<double>(bulletJitter.X) * FMath::Sign(recoilJitter.X);
+            bulletJitter.Y = FMath::Abs<double>(bulletJitter.Y) * FMath::Sign(recoilJitter.Y);
+            
+            const float bulletMoveVariation = w->bulletSpreadRandomnessFactorWhenMoving;
+            if (!_ownerCharacter_->GetVelocity().IsNearlyZero())
+            {
+                bulletMovementJitter = FVector2D(
+                    FMath::FRandRange(-bulletMoveVariation, bulletMoveVariation),
+                    FMath::FRandRange(-bulletMoveVariation, bulletMoveVariation));
+                bulletMovementJitter.X = FMath::Abs<double>(bulletMovementJitter.X) * FMath::Sign(recoilMovementJitter.X);
+                bulletMovementJitter.Y = FMath::Abs<double>(bulletMovementJitter.Y) * FMath::Sign(recoilMovementJitter.Y);
+            }
+
+            spreadOffsetThisShot = spreadBase + bulletJitter + bulletMovementJitter;
         }
     }
 

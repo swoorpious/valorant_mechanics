@@ -291,6 +291,7 @@ private:
     float _bulletHeat = 0.f;
 
     FVector2D _recoilTargetOffset = FVector2D::ZeroVector;
+    FVector2D _lastRecoilMovementJitter = FVector2D::ZeroVector;
     FVector2D _recoilAppliedOffset = FVector2D::ZeroVector;
     
     /*

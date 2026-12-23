@@ -124,6 +124,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire Properties",
         meta = (EditCondition = "hasFireSpread", EditConditionHides))
     float recoilPatternRandomnessFactorWhenCrouched = 1.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire Properties",
+        meta = (EditCondition = "hasFireSpread", EditConditionHides))
+    float recoilPatternRandomnessFactorWhenMoving = 1.f;
     
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire Properties",
        meta = (EditCondition = "hasFireSpread", EditConditionHides))
@@ -148,6 +152,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire Properties",
         meta = (EditCondition = "hasFireSpread", EditConditionHides))
     float bulletSpreadRandomnessFactorWhenCrouched = 1.f;
+    
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire Properties",
+        meta = (EditCondition = "hasFireSpread", EditConditionHides))
+    float bulletSpreadRandomnessFactorWhenMoving = 1.f;
     
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire Properties",
        meta = (EditCondition = "hasFireSpread", EditConditionHides))
