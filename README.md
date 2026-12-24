@@ -10,8 +10,10 @@ The initial vision of the project was to create certain gameplay elements from V
 - Standard tac-shooter weapon types: melee, secondary, primary.
 - Weapon firing modes: manual, semi-auto, auto (not exactly tested).
 - Configurable player movement - although I did not tune it much.
+- Overly sophisticated recoil system with configurable bullet spread and recoil pattern.
 - Hit-scanned bullet tracer solution including faked barrel alignment after fov fix.
 - Left hand IK to a weapon socket position for weapons involving two hands.
+- Hand IK also includes recoil additives.
 
 These are most of the prominent features about this... really...
 
